@@ -14,6 +14,110 @@
  */
 
 var AI_SUB_URL = "https://example.com/replace-with-your-ai-subscription";
+
+/*
+ * ChatGPT 的会话更新通道和依赖统一使用同一 AI 出口。
+ * 设为 false 可恢复 ChatGPT 的 UDP/443；此开关不影响节点自身的 HY2/TUIC 传输。
+ */
+var CHATGPT_TCP_COMPAT = true;
+var CHATGPT_DOMAINS = [
+  "chatgpt.com",
+  "openai.com",
+  "oaistatic.com",
+  "oaiusercontent.com",
+  "oaistatsig.com",
+  "openaimerge.com"
+];
+var CHATGPT_DEPENDENCIES = [
+  "ws.chatgpt.com",
+  "challenges.cloudflare.com",
+  "cdn.workos.com",
+  "forwarder.workos.com",
+  "setup.workos.com",
+  "frontend-apps-multi-region.workos.com",
+  "images.workoscdn.com",
+  "workos.imgix.net"
+];
+
+function applyChatGPTStability(config) {
+  /*
+   * 单独指定通过 AI 组查询的 DoH，避免直连 DNS 的污染、超时或共享 CDN 映射差异。
+   * proxy-server-nameserver 保持独立，解析代理节点时不依赖这个 AI 组。
+   */
+  var resolvers = [
+    "https://1.1.1.1/dns-query#🤖 AI代理",
+    "https://8.8.8.8/dns-query#🤖 AI代理"
+  ];
+  var originalPolicy = config.dns["nameserver-policy"];
+  var policy = Object.assign(
+    {},
+    originalPolicy && typeof originalPolicy === "object" && !Array.isArray(originalPolicy)
+      ? originalPolicy
+      : {}
+  );
+
+  CHATGPT_DOMAINS.forEach(function (domain) {
+    policy["+." + domain] = resolvers.slice();
+  });
+  CHATGPT_DEPENDENCIES.forEach(function (domain) {
+    policy[domain] = resolvers.slice();
+  });
+  config.dns["nameserver-policy"] = policy;
+
+  /*
+   * 从纯 IP 的 TLS 连接恢复 ChatGPT 域名，避免会话更新连接落入 MATCH。
+   * 保留各客户端原有的 override-destination；嗅探不会解密 TLS。
+   */
+  var sniffDomains = ["+.openai.com", "+.chatgpt.com"];
+  config.sniffer["skip-domain"] = config.sniffer["skip-domain"].filter(function (domain) {
+    return sniffDomains.indexOf(domain) === -1;
+  });
+  config.sniffer["force-domain"] = uniqueStrings(
+    (config.sniffer["force-domain"] || []).concat(sniffDomains)
+  );
+
+  var rules = [];
+  if (CHATGPT_TCP_COMPAT) {
+    /*
+     * 只拒绝 ChatGPT 目标的 UDP/443，让支持回退的客户端改用 HTTPS/TCP。
+     * 不做全局 UDP/443 拦截，也不拦截语音使用的 UDP/3478。
+     */
+    CHATGPT_DOMAINS.forEach(function (domain) {
+      rules.push(
+        "AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX," + domain + ")),REJECT"
+      );
+    });
+    rules.push(
+      "AND,((NETWORK,udp),(DST-PORT,443),(PROCESS-NAME,com.openai.chatgpt)),REJECT",
+      "AND,((NETWORK,udp),(DST-PORT,443),(PROCESS-NAME,ChatGPT.exe)),REJECT"
+    );
+  }
+
+  CHATGPT_DEPENDENCIES.forEach(function (domain) {
+    rules.push("DOMAIN," + domain + ",🤖 AI代理");
+  });
+  CHATGPT_DOMAINS.forEach(function (domain) {
+    rules.push("DOMAIN-SUFFIX," + domain + ",🤖 AI代理");
+  });
+  /*
+   * 原生 App 的进程兜底：DNS 映射或 SNI 不可用时，也保持同一个 AI 出口。
+   * 浏览器仍按域名分流，不把整个浏览器进程送入 AI 组。
+   */
+  rules.push(
+    "PROCESS-NAME,com.openai.chatgpt,🤖 AI代理",
+    "PROCESS-NAME,ChatGPT.exe,🤖 AI代理"
+  );
+
+  /*
+   * 本地规则优先于广告规则和远程集合；保留前面的内核直连、DNS、局域网规则。
+   */
+  var index = config.rules.indexOf("GEOSITE,category-ads-all,REJECT");
+  if (index < 0) {
+    throw new Error("缺少广告规则插入点，无法应用 ChatGPT 连接保护");
+  }
+  config.rules = config.rules.slice(0, index).concat(rules, config.rules.slice(index));
+}
+
 var AI_TEST_URL = "http://www.gstatic.com/generate_204";
 var FALLBACK_TEST_URL = "http://www.google.com/generate_204";
 
@@ -721,17 +825,6 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,kuaipao.pro,DIRECT",
 
     /*
-     * ChatGPT 官方网络清单包含 WorkOS 的资源和接口。
-     * 这些域名不在当前 BM7-OpenAI 集合中，实测会落入通用代理。
-     * 提前指定同一个 AI 出口，避免网页与认证依赖使用不同节点。
-     */
-    "DOMAIN,cdn.workos.com,🤖 AI代理",
-    "DOMAIN,forwarder.workos.com,🤖 AI代理",
-    "DOMAIN,setup.workos.com,🤖 AI代理",
-    "DOMAIN,images.workoscdn.com,🤖 AI代理",
-    "DOMAIN,workos.imgix.net,🤖 AI代理",
-
-    /*
      * 广告和跟踪域名。
      */
     "GEOSITE,category-ads-all,REJECT",
@@ -880,6 +973,7 @@ function main(config, profileName) {
     "MATCH,🚀 通用代理"
   ];
 
+  applyChatGPTStability(config);
   return config;
 }
 

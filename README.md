@@ -37,3 +37,22 @@ RK3588 部署在 `/etc/mihomo/`：`rk3588-extend.js` 安装为 `extend.js`，与
 清理订阅继承的 DNS fallback 和 respect-rules，给 DNS/NTP 设置独立直连路径。
 保留 Rockchip 5.10 适用的 mixed TUN 与 LAN 路由排除设置。
 原部署备份位于板卡 `/etc/mihomo/backup-before-20261005/`。
+
+Verge 与 FlClash/BettBox 的 ChatGPT Chat 连接保护：本地优先规则覆盖
+`ws.chatgpt.com`、ChatGPT 主域名、Cloudflare 验证及 WorkOS 依赖，统一走
+`🤖 AI代理`；这些域名的 DoH 也经同一策略组查询，代理节点域名仍用独立 DNS。
+TLS 嗅探恢复 ChatGPT 域名，原生 App 增加进程兜底，避免更新连接落到通用出口。
+依据：[OpenAI 网络要求](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps)、
+[Mihomo DNS 指定代理](https://wiki.metacubex.one/config/dns/#dns-%E6%8C%87%E5%AE%9A-%E4%BB%A3%E7%90%86%E6%8E%A5%E5%8F%A3-%E8%BF%9B%E8%A1%8C%E8%BF%9E%E6%8E%A5)。
+
+两份脚本默认启用 `CHATGPT_TCP_COMPAT = true`：仅拒绝 ChatGPT 目标或原生
+App 的 UDP/443，让支持回退的客户端使用 HTTPS/TCP；语音 UDP/3478、其它网站的
+UDP/443 和代理节点本身的 HY2/TUIC 传输不受该规则影响。需要 HTTP/3 时可将开关
+设为 `false`。此兼容选项不能保证所有客户端都有相同的回退行为。
+
+更新脚本后，需要重新应用配置、重启代理内核，再完全退出并重开 ChatGPT。
+在 `🤖 AI代理` 中固定选择一个可用节点后测试 Chat 和长回复；仅刷新订阅不会
+自动替换已经导入的本地脚本，也不会让旧 WebSocket 自动重新建立。
+
+本地回归检查：`node --test tests/chatgpt-routing.test.cjs`。
+该检查验证生成配置和分流顺序，不能代替手机、浏览器和真实节点的实测。
