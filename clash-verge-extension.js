@@ -39,7 +39,46 @@ var CHATGPT_DEPENDENCIES = [
   "workos.imgix.net"
 ];
 
-function applyChatGPTStability(config) {
+// GeoSite 覆盖 Google 服务，本地规则补充独立域名和需要优先解析的 AI 端点。
+var GOOGLE_DOMAINS = [
+  "gemini.google.com",
+  "gemini.google",
+  "gemini.gstatic.com",
+  "bard.google.com",
+  "gemma.ai",
+  "antigravity.google",
+  "antigravity-unleash.goog",
+  "chromeexperiments.com",
+  "crbug.com",
+  "crrev.com",
+  "plus.codes"
+];
+var GOOGLE_HOSTS = [
+  // Gemini API、网页版和 AI Studio。
+  "generativelanguage.googleapis.com",
+  "geminiweb-pa.clients.google.com",
+  "geminiweb-pa.clients6.google.com",
+  "ai.google.dev",
+  "ai.studio",
+  "aistudio.google.com",
+  "makersuite.google.com",
+  "alkalicore-pa.clients6.google.com",
+  "alkalimakersuite-pa.clients6.google.com",
+  "webchannel-alkalimakersuite-pa.clients6.google.com",
+  // Antigravity 客户端、模型请求和授权发现。
+  "antigravity-pa.googleapis.com",
+  "antigravity.googleapis.com",
+  "aicode.googleapis.com",
+  "cloudcode-pa.googleapis.com",
+  "daily-cloudcode-pa.googleapis.com",
+  "oauth2.googleapis.com", // Antigravity 换取和刷新访问令牌。
+  "businessaicode.googleapis.com",
+  "businessaicode.us.rep.googleapis.com",
+  "businessaicode.eu.rep.googleapis.com",
+  "businessaicode.mtls.googleapis.com"
+];
+
+function applyAIDNSPolicy(config, domains, hosts, geosite) {
   /*
    * 单独指定通过 AI 组查询的 DoH，避免直连 DNS 的污染、超时或共享 CDN 映射差异。
    * proxy-server-nameserver 保持独立，解析代理节点时不依赖这个 AI 组。
@@ -56,13 +95,62 @@ function applyChatGPTStability(config) {
       : {}
   );
 
-  CHATGPT_DOMAINS.forEach(function (domain) {
+  if (geosite) {
+    var key = "geosite:" + geosite;
+    var priority = {};
+    delete policy[key];
+    priority[key] = resolvers.slice();
+    policy = Object.assign(priority, policy);
+  }
+
+  domains.forEach(function (domain) {
+    // Mihomo 的 +. 已覆盖根域名，去掉继承的重复精确项。
+    delete policy[domain];
     policy["+." + domain] = resolvers.slice();
   });
-  CHATGPT_DEPENDENCIES.forEach(function (domain) {
+  hosts.forEach(function (domain) {
     policy[domain] = resolvers.slice();
   });
   config.dns["nameserver-policy"] = policy;
+}
+
+function insertAIRules(config, rules) {
+  // 本地 AI 规则优先于广告和远程规则集，保留其前面的内核直连、DNS 和局域网规则。
+  var index = config.rules.indexOf("GEOSITE,category-ads-all,REJECT");
+  if (index < 0) {
+    throw new Error("缺少广告规则插入点，无法应用本地 AI 分流规则");
+  }
+  config.rules = config.rules.slice(0, index).concat(rules, config.rules.slice(index));
+}
+
+function applyGoogleRouting(config) {
+  applyAIDNSPolicy(config, GOOGLE_DOMAINS, GOOGLE_HOSTS, "google");
+
+  var rules = GOOGLE_DOMAINS.map(function (domain) {
+    return "DOMAIN-SUFFIX," + domain + ",🤖 AI代理";
+  }).concat(GOOGLE_HOSTS.map(function (host) {
+    return "DOMAIN," + host + ",🤖 AI代理";
+  }));
+
+  // MetaCubeX Google 集合涵盖地区域名、YouTube、Workspace 和 Google Cloud 等服务。
+  rules.push("GEOSITE,google,🤖 AI代理");
+
+  // 独立客户端和 CLI 按进程兜底，浏览器继续按目标地址分流。
+  rules.push(
+    "PROCESS-NAME,GoogleDriveFS.exe,🤖 AI代理",
+    "PROCESS-NAME,Antigravity.exe,🤖 AI代理",
+    "PROCESS-NAME,Antigravity IDE.exe,🤖 AI代理",
+    "PROCESS-NAME,Antigravity,🤖 AI代理",
+    "PROCESS-NAME,Antigravity IDE,🤖 AI代理",
+    "PROCESS-NAME,antigravity-ide,🤖 AI代理",
+    "PROCESS-NAME,agy.exe,🤖 AI代理",
+    "PROCESS-NAME,agy,🤖 AI代理"
+  );
+  insertAIRules(config, rules);
+}
+
+function applyChatGPTStability(config) {
+  applyAIDNSPolicy(config, CHATGPT_DOMAINS, CHATGPT_DEPENDENCIES);
 
   /*
    * 从纯 IP 的 TLS 连接恢复 ChatGPT 域名，避免会话更新连接落入 MATCH。
@@ -108,14 +196,7 @@ function applyChatGPTStability(config) {
     "PROCESS-NAME,ChatGPT.exe,🤖 AI代理"
   );
 
-  /*
-   * 本地规则优先于广告规则和远程集合；保留前面的内核直连、DNS、局域网规则。
-   */
-  var index = config.rules.indexOf("GEOSITE,category-ads-all,REJECT");
-  if (index < 0) {
-    throw new Error("缺少广告规则插入点，无法应用 ChatGPT 连接保护");
-  }
-  config.rules = config.rules.slice(0, index).concat(rules, config.rules.slice(index));
+  insertAIRules(config, rules);
 }
 
 var AI_TEST_URL = "http://www.gstatic.com/generate_204";
@@ -907,7 +988,6 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,chat.com,🤖 AI代理",
     "DOMAIN-SUFFIX,sora.com,🤖 AI代理",
     "DOMAIN-SUFFIX,claudeusercontent.com,🤖 AI代理",
-    "DOMAIN,aistudio.google.com,🤖 AI代理",
     "DOMAIN,notebooklm.google.com,🤖 AI代理",
     "DOMAIN-SUFFIX,perplexity.ai,🤖 AI代理",
     "DOMAIN-SUFFIX,pplx.ai,🤖 AI代理",
@@ -965,6 +1045,8 @@ function main(config, profileName) {
      */
     "AND,((DOMAIN-WILDCARD,jobs.*),(GEOIP,CN)),DIRECT",
 
+    // 仅对没有域名的连接匹配 Google IP，避免按托管 IP 改变第三方网站的分流。
+    "AND,((NOT,((DOMAIN-REGEX,.+))),(GEOIP,GOOGLE,no-resolve)),🤖 AI代理",
     "GEOIP,CN,DIRECT,no-resolve",
 
     /*
@@ -974,6 +1056,7 @@ function main(config, profileName) {
   ];
 
   applyChatGPTStability(config);
+  applyGoogleRouting(config);
   return config;
 }
 
