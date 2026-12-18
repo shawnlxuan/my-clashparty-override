@@ -68,6 +68,7 @@ function matches(rule, packet) {
     case 'DOMAIN-WILDCARD': return value === 'jobs.*' && host.startsWith('jobs.');
     case 'DOMAIN-REGEX': return new RegExp(value).test(host);
     case 'PROCESS-NAME': return packet.process === value;
+    case 'IN-TYPE': return packet.inbound === value;
     case 'NETWORK': return packet.network === value;
     case 'DST-PORT': return packet.port === Number(value);
     case 'AND': return splitTop(value.slice(1, -1)).every(item => matches(item.slice(1, -1), packet));
@@ -188,8 +189,26 @@ for (const file of [verge, concord]) {
   });
 }
 
-test('Concord and Verge keep the same ordered rules apart from client processes', () => {
+test('FlClash dashboard IP probes follow the selected general group, not core DIRECT', () => {
+  const config = generate(concord);
+  const inner = { inbound: 'INNER', process: 'concord' };
+  for (const host of [
+    'www.cloudflare.com', 'api.ip.sb', 'ipinfo.io', 'ipwho.is',
+    'get.geojs.io', 'api.country.is', 'api.ipquery.io', 'ident.me'
+  ]) {
+    assert.equal(route(config, { ...inner, host }), general, host);
+    assert.equal(route(config, { ...inner, host, inbound: 'TUN' }), 'DIRECT', host);
+  }
+  for (const host of ['other.cloudflare.com', 'sub.ipinfo.io', 'dns.alidns.com', 'gemini.google.com']) {
+    assert.equal(route(config, { ...inner, host }), 'DIRECT', host);
+  }
+  assert.equal(route(config, { ...inner, host: 'www.gstatic.com' }), ai);
+  assert.equal(route(config, { host: 'ipinfo.io', process: 'ChatGPT' }), ai);
+});
+
+test('Concord and Verge keep the same ordered rules apart from client-specific rules', () => {
   const shared = rules => rules.filter(rule =>
+    !rule.startsWith('AND,((IN-TYPE,INNER),(DOMAIN,') &&
     !/^PROCESS-NAME,[^,]+,DIRECT$/.test(rule) && !rule.includes('PROCESS-NAME,ChatGPT,') &&
     !rule.includes('PROCESS-NAME,ChatGPT)')
   );

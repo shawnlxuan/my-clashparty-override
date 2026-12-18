@@ -155,6 +155,13 @@ function configureRules(config) {
     "DOMAIN,cp.cloudflare.com," + AI,
     "DOMAIN,captive.apple.com," + AI,
 
+    // FlClash 0.9.6 的 ipInfoSources 会竞争返回出口 IP，必须在内核直连前覆盖所有来源。
+    // 仅匹配 Concord 内部请求，普通应用及其他 Cloudflare 子域仍按原规则分流。
+    ...[
+      "www.cloudflare.com", "api.ip.sb", "ipinfo.io", "ipwho.is",
+      "get.geojs.io", "api.country.is", "api.ipquery.io", "ident.me"
+    ].map(host => "AND,((IN-TYPE,INNER),(DOMAIN," + host + "))," + GENERAL),
+
     // Concord 的内部连接标记为 concord；另覆盖桌面可执行文件和 Android 包名。
     "PROCESS-NAME,concord,DIRECT",
     "PROCESS-NAME,concord.exe,DIRECT",
